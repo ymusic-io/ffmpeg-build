@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 #
-# Native desktop build: macOS (x86_64 or arm64, whichever the host is) and Linux.
+# Desktop build: macOS (the host's architecture, or MACOS_ARCH=arm64|x86_64) and Linux.
 #
-#   scripts/build-desktop.sh [output_path]
+#   [MACOS_ARCH=x86_64] scripts/build-desktop.sh [output_path]
 #
 # Windows builds natively under MSYS2's MINGW64 shell, not cross-compiled: the toolchain is the same
 # mingw-w64, but a native host can also RUN the result, which is the only way it gets smoke-tested.
-# Each macOS architecture is likewise built on a host of that architecture.
+# A macOS host cross-builds the other architecture and still runs the result, so x86_64 on Apple
+# silicon needs Rosetta 2.
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/deps-video.sh"
 
@@ -17,19 +18,33 @@ OUT="${1:-}"
 # Resolved before anything cd's: the copy at the end runs from src/ffmpeg, so a relative path would
 # deposit the binary inside the source tree instead of where the caller asked for it.
 [ -n "$OUT" ] && { mkdir -p "$(dirname "$OUT")"; OUT="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"; }
-DEPS="$ROOT/.deps"
-# Relative to src/ffmpeg, where every compile runs. Absolute paths here end up in the binary's
-# recorded configure line and would name the build machine's user.
-DEPS_REL="../../.deps"
+DESKTOP_ARCH="$(uname -m)"
+DEPS_DIR=".deps"
+[ -z "${MACOS_ARCH:-}" ] || [ "$(uname -s)" = Darwin ] || { echo "MACOS_ARCH needs a macOS host" >&2; exit 1; }
 
 case "$(uname -s)" in
   Darwin)
+    DESKTOP_ARCH="${MACOS_ARCH:-$DESKTOP_ARCH}"
+    case "$DESKTOP_ARCH" in
+      arm64|x86_64) ;;
+      *) echo "MACOS_ARCH must be arm64 or x86_64, not $DESKTOP_ARCH" >&2; exit 1 ;;
+    esac
     # Pinned, not inherited: without this the binary takes the build host's SDK version and refuses
     # to launch on anything older (a Sonoma host produced binaries demanding macOS 14).
     MIN_OS="-mmacosx-version-min=11.0"
     LD_STRIP="-Wl,-dead_strip"          # ld64's spelling of --gc-sections
     ALLOWED_DEPS='^(/usr/lib/|/System/|@rpath/)'
     RPATH_LDFLAGS="-Wl,-rpath,@loader_path -Wl,-headerpad_max_install_names"
+    if [ "$DESKTOP_ARCH" != "$(uname -m)" ]; then
+      ARCH_FLAGS="-arch $DESKTOP_ARCH"
+      DEP_HOST="${DESKTOP_ARCH/arm64/aarch64}-apple-darwin"
+      VIDEO_MESON_CROSS=1
+      VIDEO_MESON_SYSTEM=darwin
+      VIDEO_MESON_CPU="${DESKTOP_ARCH/arm64/aarch64}"
+      EXTRA_CONF="--enable-cross-compile --arch=$DESKTOP_ARCH --target-os=darwin"
+      # Built deps are reused as found, and .deps holds the host architecture's.
+      DEPS_DIR=".deps-macos-$DESKTOP_ARCH"
+    fi
     ;;
   Linux)
     MIN_OS=""
@@ -66,8 +81,14 @@ case "$(uname -s)" in
   *) echo "unsupported host: $(uname -s)" >&2; exit 1 ;;
 esac
 BIN="${BIN:-ffmpeg}"
+DEPS="$ROOT/$DEPS_DIR"
+# Relative to src/ffmpeg, where every compile runs. Absolute paths here end up in the binary's
+# recorded configure line and would name the build machine's user.
+DEPS_REL="../../$DEPS_DIR"
+# Every compile and link, the deps' and ffmpeg's.
+TARGET_FLAGS="$MIN_OS${ARCH_FLAGS:+ $ARCH_FLAGS}"
 
-DEP_CFLAGS="$DEP_STD $FF_OPTFLAGS $FF_SIZE_CFLAGS $MIN_OS ${DEP_PIC:-}"
+DEP_CFLAGS="$DEP_STD $FF_OPTFLAGS $FF_SIZE_CFLAGS $TARGET_FLAGS ${DEP_PIC:-}"
 
 # Build a vendored autotools dependency in a disposable copy, so src/ stays pristine while still
 # building in-tree (shine's CLI includes a sibling header by relative path and breaks under VPATH).
@@ -80,7 +101,8 @@ build_dep() {
   rm -rf "$bdir"; mkdir -p "$bdir"; cp -RL "$src/." "$bdir/"
   ( cd "$bdir"
     make distclean >/dev/null 2>&1 || true
-    ./configure --prefix="$DEPS" --disable-shared --enable-static CFLAGS="$DEP_CFLAGS" "$@" >/dev/null
+    ./configure --prefix="$DEPS" --disable-shared --enable-static ${DEP_HOST:+--host="$DEP_HOST"} \
+      CFLAGS="$DEP_CFLAGS" "$@" >/dev/null
     make -j"$JOBS" >/dev/null && make install >/dev/null )
 }
 
@@ -99,7 +121,7 @@ fi
 fetch_video_srcs
 HOST_CC_BIN="${CC:-$(command -v clang || command -v cc)}"
 HOST_AR_BIN="${AR:-$(command -v ar)}"
-case "$(uname -s)-$(uname -m)" in
+case "$(uname -s)-$DESKTOP_ARCH" in
   Darwin-x86_64) LIBVPX_TARGET=x86_64-darwin20-gcc ;;
   Darwin-arm64) LIBVPX_TARGET=arm64-darwin20-gcc ;;
   Linux-x86_64) LIBVPX_TARGET=x86_64-linux-gcc ;;
@@ -146,7 +168,7 @@ esac
 # Install prefix: include/ + lib/ (shared libav) + bin/ffmpeg. pack/ is the relocatable flat
 # set YMusic ships (CLI + the same DSOs MSE loads).
 # MSYSTEM_CARCH: the MSYS2 environment's target (aarch64 on CLANGARM64), where uname -m says x86_64.
-ARCH_SLUG="${MSYSTEM_CARCH:-$(uname -m)}"
+ARCH_SLUG="${MSYSTEM_CARCH:-$DESKTOP_ARCH}"
 case "$ARCH_SLUG" in arm64|aarch64) ARCH_SLUG=arm64 ;; x86_64|amd64) ARCH_SLUG=x86_64 ;; esac
 case "$(uname -s)" in
   Darwin) SLUG="macos-$ARCH_SLUG" ;;
@@ -158,7 +180,7 @@ PREFIX_REL="../../out/$SLUG"
 rm -rf "$PREFIX"
 mkdir -p "$PREFIX"
 
-echo "[build] ffmpeg for $(uname -s)/$(uname -m) (shared libav)"
+echo "[build] ffmpeg for $(uname -s)/$DESKTOP_ARCH (shared libav)"
 cd "$SRC/ffmpeg"
 make distclean >/dev/null 2>&1 || true
 # shellcheck disable=SC2086
@@ -166,8 +188,8 @@ PKG_CONFIG_PATH="$DEPS/lib/pkgconfig:$DEPS/lib64/pkgconfig${PKG_CONFIG_PATH:+:$P
   --prefix="$PREFIX_REL" \
   --optflags="$FF_OPTFLAGS" \
   ${HOST_CC:+--cc="$HOST_CC"} \
-  --extra-cflags="-I$DEPS_REL/include $FF_SIZE_CFLAGS $MIN_OS" \
-  --extra-ldflags="-L$DEPS_REL/lib $LD_STRIP $MIN_OS ${RPATH_LDFLAGS:-} ${EXTRA_LDFLAGS:-}" \
+  --extra-cflags="-I$DEPS_REL/include $FF_SIZE_CFLAGS $TARGET_FLAGS" \
+  --extra-ldflags="-L$DEPS_REL/lib $LD_STRIP $TARGET_FLAGS ${RPATH_LDFLAGS:-} ${EXTRA_LDFLAGS:-}" \
   ${EXTRA_CONF:-} \
   $FF_OPTS
 make -j"$JOBS"
@@ -193,7 +215,11 @@ fi
 echo "[verify]"
 file "$PACK/$BIN"
 assert_anonymous "$PACK/$BIN"
-# Native on every platform now, so the binary is always executed before it is published.
+# The binary is always executed before it is published.
+if [ -n "${ARCH_FLAGS:-}" ]; then
+  "$PACK/$BIN" -hide_banner -version >/dev/null \
+    || { echo "FATAL: this $(uname -m) host cannot run the $DESKTOP_ARCH ffmpeg (x86_64 needs Rosetta 2)" >&2; exit 1; }
+fi
 "$PACK/$BIN" -hide_banner -muxers | grep -qw wav && echo "  runs; wav muxer present"
 # Hyphen here is the -decoders name. CONFIG_LIBVPX=yes is not enough: a mistyped
 # --enable-decoder=libvpx-vp9 used to ship native `vp9` only (YouTube 0 fps).
