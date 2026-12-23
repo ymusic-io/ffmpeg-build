@@ -2,8 +2,8 @@
 #
 # Shared configuration for every target. Sourced, never run directly.
 #
-# The feature set lives here and only here, so an Android build and a desktop build cannot drift
-# apart: the same muxers, demuxers, codecs, filters and protocols on all of them.
+# The feature set below is the desktop and iOS one: the same muxers, demuxers, codecs, filters and
+# protocols on all of them. Android has a smaller set of its own, in build-android.sh.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,11 +13,11 @@ JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 # --- the curated feature set -------------------------------------------------------------------
 #
 # Everything is disabled and then re-enabled by name. The point is a small binary: a stock ffmpeg
-# is ~70 MB, this is 6-8 MB. Adding a format here affects EVERY platform.
+# is ~70 MB, this is 6-8 MB. Adding a format here affects every platform but Android.
 #
 # Video SW (dav1d / libvpx) is NOT here: native `av1` is a hwaccel wrapper, native `vp9`
 # SIGILL/SIGSEGV. Each build-*.sh adds --enable-libdav1d / --enable-libvpx. Hardware is
-# MediaCodec (Android, in MSE C) or VideoToolbox (Apple, hwaccel plugins).
+# VideoToolbox (Apple, hwaccel plugins).
 #
 # Deliberately NOT enabled: --enable-gpl and --enable-nonfree. Both would change the licence of the
 # result (see NOTICE.md); the build stays LGPL-2.1+ so it can be shipped beside anything.

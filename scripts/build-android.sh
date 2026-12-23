@@ -13,8 +13,39 @@
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/deps-video.sh"
 
-# Shared libav: the CLI and MSE both load these DSOs.
-FF_OPTS="${FF_OPTS//$FF_LINK_STATIC/$FF_LINK_SHARED}"
+# --- the Android feature set -------------------------------------------------------------------
+#
+# The app plays local files with ExoPlayer, so this ffmpeg only demuxes YouTube streams and decodes
+# their audio (MSE), muxes downloads, and probes local files. Everything here has a user:
+#   demuxers  mov, matroska: YouTube streams. webvtt, image2: a download's captions and cover.
+#             The rest: local files the scanner probes.
+#   muxers    downloads; image2 also writes an extracted cover.
+#   decoders  aac, opus: playback, and MP3 downloads with ac3, eac3. webvtt: captions. mjpeg: a
+#             download's cover is opened with it, for its size. flac, aac_latm: only so that a probe of
+#             FLAC in Ogg, or of LATM in MPEG-TS, reports the channels and sample rate.
+#   parsers   opus: packet durations, without which the Ogg granules are wrong. h264, hevc,
+#             mpegvideo, mpeg4video: the frame size of a video in MPEG-TS, which has it nowhere else.
+#   network   the ymix protocol waits on its socket with it.
+# Adding a component is adding it here; ffmpeg's configure adds what it depends on.
+FF_OPTS="
+$FF_LINK_SHARED
+--enable-ffmpeg --disable-ffplay --disable-ffprobe --disable-doc --disable-symver
+--disable-autodetect --disable-avdevice --disable-iamf --disable-faan --enable-small
+--disable-encoders --disable-decoders --disable-muxers --disable-demuxers --disable-parsers
+--disable-hwaccels --disable-protocols --disable-bsfs --disable-devices --disable-filters
+--enable-protocol=file,pipe,ymix
+--enable-demuxer=mov,matroska,webvtt,image2,mp3,ogg,flac,wav,aac,mpegts
+--enable-muxer=mp3,ipod,mp4,webm,opus,image2
+--enable-encoder=libmp3lame,movtext,webvtt
+--enable-decoder=aac,aac_latm,opus,ac3,eac3,flac,mjpeg,webvtt
+--enable-parser=aac,ac3,flac,mpegaudio,opus,vorbis,vp9,h264,hevc,mpegvideo,mpeg4video
+--enable-filter=aresample
+--enable-libmp3lame
+"
+# Software video, ~480 KB of an apk. MSE on Android decodes in MediaCodec only and never opens it, but
+# libvpx has a second job: its decoder is what gives a VP9 WebM its pixel format, and without that a VP9
+# download to MP4 gets an empty vpcC box and does not open.
+FF_OPTS="$FF_OPTS --enable-swscale --enable-decoder=h264 $(video_vpx_only_ff_opts)"
 
 command -v patchelf >/dev/null || {
   echo "FATAL: patchelf is required (Android SONAME flatten). brew install patchelf / apt install patchelf" >&2
@@ -28,9 +59,9 @@ OUT="${2:-}"
 [ -n "$OUT" ] && { mkdir -p "$(dirname "$OUT")"; OUT="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"; }
 : "${ANDROID_NDK_ROOT:?set ANDROID_NDK_ROOT to an NDK r27+}"
 
-# API 21 is the floor r27+ still ships, and covers the Android 7 target. armeabi-v7a is built WITH
-# NEON — every v7a device since ~2012 has it, so the plain-ARM variant is wasted time.
-API=21
+# API 24 (Android 7) is the app's minSdk. armeabi-v7a is built WITH NEON — every v7a device since
+# ~2012 has it, so the plain-ARM variant is wasted time.
+API=24
 # ffmpeg's --arch names are not the ABI names. 32-bit x86 additionally cannot use the hand-written
 # assembly: it needs text relocations, which ld.lld rejects for a PIE, and Android requires PIE.
 case "$ABI" in
@@ -58,20 +89,20 @@ DEPS_REL="../../.deps-android-$ABI"
 # 16 KB page alignment: required by Android 15+ devices that use 16 KB pages, and harmless on the
 # 4 KB ones, so a single binary covers both.
 LDFLAGS_ALIGN="-Wl,-z,max-page-size=16384"
+# Android's packed relocations, which its loader reads since API 23.
+LDFLAGS_RELOCS="-Wl,--pack-dyn-relocs=android"
 # Single-quoted so ffmpeg's configure test does not expand $ORIGIN to empty (ld then
 # drops `main`). pack_ffmpeg_shared also sets rpath via patchelf.
 RPATH_LDFLAGS='-Wl,-rpath,\$ORIGIN'
-# -fPIC is required: lame/shine/libvpx stay static inside libavcodec.so. ffmpeg itself is PIC
-# via --enable-pic; lame/shine are autotools and need the flag on CFLAGS plus --with-pic.
+# -fPIC is required: lame/libvpx stay static inside libavcodec.so. ffmpeg itself is PIC
+# via --enable-pic; lame is autotools and needs the flag on CFLAGS plus --with-pic.
 DEP_CFLAGS="$DEP_STD $FF_OPTFLAGS $FF_SIZE_CFLAGS -fPIC ${EXTRA_CFLAGS:-}"
 
 build_dep() {
   local src="$1" name="$2"; shift 2
   local bdir="$DEPS/.build/$name"
   [ -f "$src/configure" ] || { echo "no configure in $src — wrong path, or the tree needs bootstrapping" >&2; return 1; }
-  # -L dereferences: shine carries symlinks under js/test, and MSYS2 cannot create symlinks
-  # without developer mode. They are test fixtures, so copying their contents is equivalent.
-  rm -rf "$bdir"; mkdir -p "$bdir"; cp -RL "$src/." "$bdir/"
+  rm -rf "$bdir"; mkdir -p "$bdir"; cp -R "$src/." "$bdir/"
   ( cd "$bdir"
     make distclean >/dev/null 2>&1 || true
     ./configure --host="$TRIPLE" --prefix="$DEPS" --disable-shared --enable-static --with-pic \
@@ -81,13 +112,9 @@ build_dep() {
 
 apply_ymix_patch
 
-[ -f "$DEPS/lib/libmp3lame.a" ] || { echo "[deps] lame";  build_dep "$SRC/lame/lame" lame --disable-frontend --disable-gtktest; }
-[ -f "$DEPS/lib/libshine.a" ]   || { echo "[deps] shine"; bootstrap_shine; build_dep "$SRC/shine" shine; fix_shine_pc "$DEPS"; }
-
-# MediaCodec is the Android video path. libvpx is SW fallback when MC will not take VP9.
+[ -f "$DEPS/lib/libmp3lame.a" ] || { echo "[deps] lame"; build_dep "$SRC/lame/lame" lame --disable-frontend --disable-gtktest --disable-decoder; }
 fetch_video_srcs
 build_libvpx "$DEPS" "$CC" "$DEP_CFLAGS" "$AR"
-FF_OPTS="$FF_OPTS --disable-autodetect $(video_vpx_only_ff_opts)"
 
 # Relative to src/ffmpeg so the recorded configure line has no /Users/... path.
 PREFIX="$ROOT/out/android-$ABI"
@@ -103,17 +130,16 @@ PKG_CONFIG_PATH="$DEPS/lib/pkgconfig:$DEPS/lib64/pkgconfig" ./configure \
   --prefix="$PREFIX_REL" \
   --target-os=android --arch="$ARCH" --cpu="$CPU" --enable-cross-compile ${ASM_OPT:-} \
   --cc="$CC" --ar="$AR" --nm="$NM" --ranlib="$RANLIB" --strip="$STRIP" \
-  --enable-jni --enable-mediacodec \
-  --enable-pic \
   --optflags="$FF_OPTFLAGS" \
   --extra-cflags="-I$DEPS_REL/include $FF_SIZE_CFLAGS ${EXTRA_CFLAGS:-}" \
-  --extra-ldflags="-L$DEPS_REL/lib -Wl,--gc-sections $LDFLAGS_ALIGN $RPATH_LDFLAGS" \
+  --extra-ldflags="-L$DEPS_REL/lib -Wl,--gc-sections $LDFLAGS_ALIGN $LDFLAGS_RELOCS $RPATH_LDFLAGS" \
   $FF_OPTS
 make -j"$JOBS"
 make install
 
-# Case-insensitive; NDK + our unversioned libav/libsw. MediaCodec pulls libmediandk/libandroid.
-ALLOWED_DEPS='^(libc|libm|libdl|liblog|libz|libandroid|libmediandk|libjnigraphics|libaaudio|libEGL|libOpenSLES|ld-android|libc\+\+|libstdc\+\+|libav|libsw)'
+# Case-insensitive; bionic + our unversioned libav/libsw. Each platform library more is loaded on
+# every CLI start, and the scanner starts one per file: libmediandk alone makes that ten times slower.
+ALLOWED_DEPS='^(libc|libm|libdl|ld-android)\.so|^lib(av|sw)'
 
 PACK="$PREFIX/pack"
 pack_ffmpeg_shared "$PACK" "$PREFIX" "libffmpeg.so" "$ALLOWED_DEPS"
@@ -124,8 +150,12 @@ cp -a "$PACK"/libav*.so "$PACK"/libsw*.so "$PREFIX/lib/"
 
 echo "[verify]"
 file "$PACK/libffmpeg.so"
-assert_anonymous "$PACK/libffmpeg.so"
-"$TC/bin/llvm-readelf" -l "$PACK/libffmpeg.so" | grep -q "0x4000" && echo "  16 KB page aligned"
+for lib in "$PACK"/*.so; do
+  assert_anonymous "$lib"
+  "$TC/bin/llvm-readelf" -lW "$lib" | awk '$1 == "LOAD" && $NF !~ /^0x(4000|10000)$/ { bad = 1 } END { exit bad }' ||
+    { echo "FATAL: $lib is not 16 KB page aligned" >&2; exit 1; }
+done
+echo "  16 KB page aligned"
 ls "$PACK"/libavcodec.so >/dev/null
 echo "  installed $PREFIX (shared libav + headers); pack/ is the relocatable CLI+DSOs"
 
