@@ -54,8 +54,3 @@ swr_convert
 swr_free
 swr_get_out_samples
 swr_init
-sws_freeContext
-sws_getCoefficients
-sws_getContext
-sws_scale
-sws_setColorspaceDetails

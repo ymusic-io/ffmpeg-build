@@ -11,7 +11,6 @@
 # The CLI is named libffmpeg.so on purpose: Android only extracts and grants exec permission to
 # files under lib/<abi>/ that look like native libraries.
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
-source "$(dirname "${BASH_SOURCE[0]}")/deps-video.sh"
 
 # --- the Android feature set -------------------------------------------------------------------
 #
@@ -25,6 +24,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/deps-video.sh"
 #             FLAC in Ogg, or of LATM in MPEG-TS, reports the channels and sample rate.
 #   parsers   opus: packet durations, without which the Ogg granules are wrong. h264, hevc,
 #             mpegvideo, mpeg4video: the frame size of a video in MPEG-TS, which has it nowhere else.
+#             vp9 (patched): also the pixel format a VP9 download to MP4 needs, as there is no decoder.
 #   network   the ymix protocol waits on its socket with it.
 # Adding a component is adding it here; ffmpeg's configure adds what it depends on. An app change
 # that needs one more libav function adds it to android-mse-symbols.txt.
@@ -41,12 +41,8 @@ $FF_LINK_SHARED
 --enable-decoder=aac,aac_latm,opus,ac3,eac3,flac,mjpeg,webvtt
 --enable-parser=aac,ac3,flac,mpegaudio,opus,vorbis,vp9,h264,hevc,mpegvideo,mpeg4video
 --enable-filter=aresample
---enable-libmp3lame
+--enable-libmp3lame --disable-swscale
 "
-# Software video, ~480 KB of an apk. MSE on Android decodes in MediaCodec only and never opens it, but
-# libvpx has a second job: its decoder is what gives a VP9 WebM its pixel format, and without that a VP9
-# download to MP4 gets an empty vpcC box and does not open.
-FF_OPTS="$FF_OPTS --enable-swscale --enable-decoder=h264 $(video_vpx_only_ff_opts)"
 
 command -v patchelf >/dev/null || {
   echo "FATAL: patchelf is required (Android SONAME flatten). brew install patchelf / apt install patchelf" >&2
@@ -95,7 +91,7 @@ LDFLAGS_RELOCS="-Wl,--pack-dyn-relocs=android"
 # Single-quoted so ffmpeg's configure test does not expand $ORIGIN to empty (ld then
 # drops `main`). pack_ffmpeg_shared also sets rpath via patchelf.
 RPATH_LDFLAGS='-Wl,-rpath,\$ORIGIN'
-# -fPIC is required: lame/libvpx stay static inside libavcodec.so. ffmpeg itself is PIC
+# -fPIC is required: lame stays static inside libavcodec.so. ffmpeg itself is PIC
 # via --enable-pic; lame is autotools and needs the flag on CFLAGS plus --with-pic.
 DEP_CFLAGS="$DEP_STD $FF_OPTFLAGS $FF_SIZE_CFLAGS -fPIC ${EXTRA_CFLAGS:-}"
 
@@ -139,10 +135,9 @@ trim_exports() {
 
 apply_ymix_patch
 apply_android_size_patch
+apply_vp9_parser_patch
 
 [ -f "$DEPS/lib/libmp3lame.a" ] || { echo "[deps] lame"; build_dep "$SRC/lame/lame" lame --disable-frontend --disable-gtktest --disable-decoder; }
-fetch_video_srcs
-build_libvpx "$DEPS" "$CC" "$DEP_CFLAGS" "$AR"
 
 # Relative to src/ffmpeg so the recorded configure line has no /Users/... path.
 PREFIX="$ROOT/out/android-$ABI"
@@ -159,7 +154,7 @@ PKG_CONFIG_PATH="$DEPS/lib/pkgconfig:$DEPS/lib64/pkgconfig" ./configure \
   --target-os=android --arch="$ARCH" --cpu="$CPU" --enable-cross-compile ${ASM_OPT:-} \
   --cc="$CC" --ar="$AR" --nm="$NM" --ranlib="$RANLIB" --strip="$STRIP" \
   --optflags="$FF_OPTFLAGS" \
-  --extra-cflags="-I$DEPS_REL/include $FF_SIZE_CFLAGS -DFF_TX_FLOAT_ONLY -DFF_NO_PRINT_GRAPHS ${EXTRA_CFLAGS:-}" \
+  --extra-cflags="-I$DEPS_REL/include $FF_SIZE_CFLAGS -DFF_TX_FLOAT_ONLY -DFF_NO_PRINT_GRAPHS -DFF_VP9_PARSER_FORMAT ${EXTRA_CFLAGS:-}" \
   --extra-ldflags="-L$DEPS_REL/lib -Wl,--gc-sections $LDFLAGS_ALIGN $LDFLAGS_RELOCS $RPATH_LDFLAGS" \
   $FF_OPTS
 # Only the CLI process runs fftools and libavfilter, and no crash reporter unwinds it.
@@ -169,6 +164,9 @@ fftools/%.o libavfilter/%.o: CFLAGS += -fno-unwind-tables -fno-asynchronous-unwi
 EOF
 make -j"$JOBS"
 trim_exports
+# A library an earlier build installed and this one no longer has must not reach the pack.
+rm -f "$PREFIX/lib"/libav* "$PREFIX/lib"/libsw*
+rm -rf "$PREFIX/include"
 make install
 
 # Case-insensitive; bionic + our unversioned libav/libsw. Each platform library more is loaded on

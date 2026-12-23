@@ -13,7 +13,7 @@
 Built without `--enable-gpl` and without `--enable-nonfree`. `ffmpeg -L` reports the licence of any
 given binary.
 
-LAME, Shine, dav1d and libvpx are statically linked (Android: LAME and libvpx only); nv-codec-headers and Vulkan-Headers are
+LAME, Shine, dav1d and libvpx are statically linked (Android: LAME only); nv-codec-headers and Vulkan-Headers are
 header-only (the NVIDIA and Vulkan drivers are loaded at runtime, never shipped). This
 repository, with its pinned submodules, `scripts/deps-video.sh` tarballs, and `patches/`, is the
 corresponding source.

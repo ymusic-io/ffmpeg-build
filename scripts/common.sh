@@ -282,3 +282,14 @@ apply_android_size_patch() {
   echo "[patch] applying android size to src/ffmpeg"
   git -C "$SRC/ffmpeg" apply --verbose "$patch"
 }
+
+# Gated by build-android.sh's -DFF_VP9_PARSER_FORMAT.
+apply_vp9_parser_patch() {
+  local patch="$ROOT/patches/0004-vp9-parser-pixel-format.patch"
+  if grep -q "FF_VP9_PARSER_FORMAT" "$SRC/ffmpeg/libavcodec/vp9_parser.c"; then
+    echo "[patch] vp9 parser pixel format already applied"
+    return 0
+  fi
+  echo "[patch] applying vp9 parser pixel format to src/ffmpeg"
+  git -C "$SRC/ffmpeg" apply --verbose "$patch"
+}

@@ -9,7 +9,7 @@ as a sibling (`../ffmpeg-build`) and packs whatever `out/<slug>/pack` holds into
 A trimmed ffmpeg. Desktop and Android are **shared libav**: the `ffmpeg` CLI and YMusic's MSE
 JNI both load the same packed `libav*` / `libsw*` DSOs. Rpath is baked (`@loader_path` /
 `$ORIGIN`) so the CLI runs with an empty environment — do not paste `LD_LIBRARY_PATH`.
-LAME, shine, dav1d and libvpx stay static *inside* libav (no shine or dav1d on Android). iOS stays
+LAME, shine, dav1d and libvpx stay static *inside* libav (Android: LAME only). iOS stays
 static (no CLI, no dylibs).
 
 The desktop and iOS feature set lives in `scripts/common.sh`; video software (dav1d, libvpx) and
@@ -59,7 +59,7 @@ The app plays local files with ExoPlayer and decodes video with MediaCodec, so i
 YouTube streams, decodes their audio, muxes downloads and probes local files. `scripts/build-android.sh`
 lists what that takes and what each part is for; a format the app starts to use is added there.
 
-What the apk is billed for is the deflated size, and three more things keep it down:
+What the apk is billed for is the deflated size, and four more things keep it down:
 
 - **Exports**: every DSO is relinked to export only what another DSO, the CLI or the app's MSE library
   imports; the linker then drops the rest of the public API. The MSE library's list is
@@ -67,6 +67,8 @@ What the apk is billed for is the deflated size, and three more things keep it d
   otherwise the app does not link.
 - **Unused halves**: `patches/0003-android-size.patch` compiles out the double and int32 transforms and
   the CLI's graph printing.
+- **No video decoder**: an mp4 needs a VP9 stream's pixel format, which ffmpeg takes from a decoder, so
+  `patches/0004-vp9-parser-pixel-format.patch` has the parser read it from the keyframe.
 - **No platform libraries** beyond libc, libm and libdl: the scanner starts the CLI once per file, and
   libmediandk alone makes a start ten times slower. The build fails when one comes back.
 
