@@ -1,0 +1,55 @@
+VP9 parser: the pixel format of a keyframe
+
+A VP9 WebM states no pixel format, and an mp4's vpcC box needs one. ffmpeg
+takes it from a VP9 decoder; Android's build has none. Behind
+FF_VP9_PARSER_FORMAT, which only build-android.sh defines.
+---
+diff --git a/libavcodec/vp9_parser.c b/libavcodec/vp9_parser.c
+index 4caa730..2df3f97 100644
+--- a/libavcodec/vp9_parser.c
++++ b/libavcodec/vp9_parser.c
+@@ -25,6 +25,32 @@
+ #include "get_bits.h"
+ #include "parser_internal.h"
+ 
++#ifdef FF_VP9_PARSER_FORMAT
++/* A keyframe header after its sync code: the format a container needs (vpcC) and no decoder is there to give. */
++static enum AVPixelFormat keyframe_format(GetBitContext *gb, int profile)
++{
++    static const enum AVPixelFormat formats[3][2][2] = {
++        { { AV_PIX_FMT_YUV444P,   AV_PIX_FMT_YUV440P   }, { AV_PIX_FMT_YUV422P,   AV_PIX_FMT_YUV420P   } },
++        { { AV_PIX_FMT_YUV444P10, AV_PIX_FMT_YUV440P10 }, { AV_PIX_FMT_YUV422P10, AV_PIX_FMT_YUV420P10 } },
++        { { AV_PIX_FMT_YUV444P12, AV_PIX_FMT_YUV440P12 }, { AV_PIX_FMT_YUV422P12, AV_PIX_FMT_YUV420P12 } },
++    };
++    int depth = profile >= 2 ? 1 + get_bits1(gb) : 0;
++    int ss_h = 1, ss_v = 1;
++
++    if (get_bits(gb, 3) == 7) {
++        if (!(profile & 1))
++            return AV_PIX_FMT_NONE;
++        return depth == 0 ? AV_PIX_FMT_GBRP : depth == 1 ? AV_PIX_FMT_GBRP10 : AV_PIX_FMT_GBRP12;
++    }
++    skip_bits1(gb); // color range
++    if (profile & 1) {
++        ss_h = get_bits1(gb);
++        ss_v = get_bits1(gb);
++    }
++    return formats[depth][ss_h][ss_v];
++}
++#endif
++
+ static int parse(AVCodecParserContext *ctx,
+                  AVCodecContext *avctx,
+                  const uint8_t **out_data, int *out_size,
+@@ -59,6 +85,11 @@ static int parse(AVCodecParserContext *ctx,
+     } else {
+         ctx->pict_type = AV_PICTURE_TYPE_I;
+         ctx->key_frame = 1;
++#ifdef FF_VP9_PARSER_FORMAT
++        skip_bits(&gb, 2); // show frame, error resilience
++        if (avctx->pix_fmt == AV_PIX_FMT_NONE && get_bits(&gb, 24) == 0x498342)
++            avctx->pix_fmt = keyframe_format(&gb, profile);
++#endif
+     }
+ 
+     return size;

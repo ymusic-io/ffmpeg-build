@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dav1d + libvpx static PIC for MSE software fallback.
-# Sourced from build-ios / build-android / build-desktop after common.sh.
+# Sourced from build-ios / build-desktop after common.sh.
 #
 #   fetch_video_srcs
 #   build_dav1d  "$DEPS" "$CC" "$CFLAGS" "$AR"
@@ -159,8 +159,4 @@ video_hw_linux_ff_opts() {
 
 video_sw_ff_opts() {
   echo "--enable-libdav1d --enable-libvpx --enable-decoder=libdav1d,libvpx_vp9,av1"
-}
-
-video_vpx_only_ff_opts() {
-  echo "--enable-libvpx --enable-decoder=libvpx_vp9"
 }
