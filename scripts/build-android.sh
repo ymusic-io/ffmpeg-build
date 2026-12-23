@@ -138,6 +138,7 @@ trim_exports() {
 }
 
 apply_ymix_patch
+apply_android_size_patch
 
 [ -f "$DEPS/lib/libmp3lame.a" ] || { echo "[deps] lame"; build_dep "$SRC/lame/lame" lame --disable-frontend --disable-gtktest --disable-decoder; }
 fetch_video_srcs
@@ -158,9 +159,14 @@ PKG_CONFIG_PATH="$DEPS/lib/pkgconfig:$DEPS/lib64/pkgconfig" ./configure \
   --target-os=android --arch="$ARCH" --cpu="$CPU" --enable-cross-compile ${ASM_OPT:-} \
   --cc="$CC" --ar="$AR" --nm="$NM" --ranlib="$RANLIB" --strip="$STRIP" \
   --optflags="$FF_OPTFLAGS" \
-  --extra-cflags="-I$DEPS_REL/include $FF_SIZE_CFLAGS ${EXTRA_CFLAGS:-}" \
+  --extra-cflags="-I$DEPS_REL/include $FF_SIZE_CFLAGS -DFF_TX_FLOAT_ONLY -DFF_NO_PRINT_GRAPHS ${EXTRA_CFLAGS:-}" \
   --extra-ldflags="-L$DEPS_REL/lib -Wl,--gc-sections $LDFLAGS_ALIGN $LDFLAGS_RELOCS $RPATH_LDFLAGS" \
   $FF_OPTS
+# Only the CLI process runs fftools and libavfilter, and no crash reporter unwinds it.
+cat >> ffbuild/config.mak <<'EOF'
+libavformat/%.o: CFLAGS += -Oz
+fftools/%.o libavfilter/%.o: CFLAGS += -fno-unwind-tables -fno-asynchronous-unwind-tables
+EOF
 make -j"$JOBS"
 trim_exports
 make install

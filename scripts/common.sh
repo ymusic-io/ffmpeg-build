@@ -271,3 +271,14 @@ apply_vt_allow_sw_patch() {
     echo "[patch] videotoolbox allow-sw already applied"
   fi
 }
+
+# The gates of build-android.sh's -DFF_* defines; without the defines the sources compile unchanged.
+apply_android_size_patch() {
+  local patch="$ROOT/patches/0003-android-size.patch"
+  if grep -q "FF_TX_FLOAT_ONLY" "$SRC/ffmpeg/libavutil/tx.c"; then
+    echo "[patch] android size already applied"
+    return 0
+  fi
+  echo "[patch] applying android size to src/ffmpeg"
+  git -C "$SRC/ffmpeg" apply --verbose "$patch"
+}
