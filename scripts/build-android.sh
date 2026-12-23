@@ -26,7 +26,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/deps-video.sh"
 #   parsers   opus: packet durations, without which the Ogg granules are wrong. h264, hevc,
 #             mpegvideo, mpeg4video: the frame size of a video in MPEG-TS, which has it nowhere else.
 #   network   the ymix protocol waits on its socket with it.
-# Adding a component is adding it here; ffmpeg's configure adds what it depends on.
+# Adding a component is adding it here; ffmpeg's configure adds what it depends on. An app change
+# that needs one more libav function adds it to android-mse-symbols.txt.
 FF_OPTS="
 $FF_LINK_SHARED
 --enable-ffmpeg --disable-ffplay --disable-ffprobe --disable-doc --disable-symver
@@ -110,6 +111,32 @@ build_dep() {
     make -j"$JOBS" >/dev/null && make install >/dev/null )
 }
 
+# Relink libav and the CLI until every DSO exports only what another DSO, the CLI or the app's MSE
+# library (android-mse-symbols.txt) imports. --gc-sections then drops the rest of the public API.
+trim_exports() {
+  local used="" before so lib
+  while :; do
+    before="$used"
+    used="$({ cat "$ROOT/scripts/android-mse-symbols.txt"
+      for so in ffmpeg_g lib*/lib*.so.[0-9]*; do "$NM" -D --undefined-only "$so"; done
+    } | awk '{print $NF}' | sed 's/@.*//' | grep -E '^(av|sw)' | LC_ALL=C sort -u)"
+    [ "$used" != "$before" ] || break
+    for so in lib*/lib*.so.[0-9]*; do
+      lib="${so%%.so.*}"
+      {
+        echo "{ global:"
+        "$NM" -D --defined-only "$so" | awk '{print $NF}' | sed 's/@.*//' | LC_ALL=C sort -u |
+          LC_ALL=C comm -12 - <(echo "$used") | sed 's/$/;/'
+        echo "local: *; };"
+      } > "$lib.ver.new"
+      mv "$lib.ver.new" "$lib.ver"
+    done
+    rm -f ffmpeg_g lib*/lib*.so.[0-9]*
+    make -j"$JOBS"
+  done
+  echo "[trim] $(echo "$used" | wc -l | tr -d ' ') libav symbols stay exported"
+}
+
 apply_ymix_patch
 
 [ -f "$DEPS/lib/libmp3lame.a" ] || { echo "[deps] lame"; build_dep "$SRC/lame/lame" lame --disable-frontend --disable-gtktest --disable-decoder; }
@@ -135,6 +162,7 @@ PKG_CONFIG_PATH="$DEPS/lib/pkgconfig:$DEPS/lib64/pkgconfig" ./configure \
   --extra-ldflags="-L$DEPS_REL/lib -Wl,--gc-sections $LDFLAGS_ALIGN $LDFLAGS_RELOCS $RPATH_LDFLAGS" \
   $FF_OPTS
 make -j"$JOBS"
+trim_exports
 make install
 
 # Case-insensitive; bionic + our unversioned libav/libsw. Each platform library more is loaded on

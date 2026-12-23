@@ -59,8 +59,12 @@ The app plays local files with ExoPlayer and decodes video with MediaCodec, so i
 YouTube streams, decodes their audio, muxes downloads and probes local files. `scripts/build-android.sh`
 lists what that takes and what each part is for; a format the app starts to use is added there.
 
-What the apk is billed for is the deflated size, and one more thing keeps it down:
+What the apk is billed for is the deflated size, and two more things keep it down:
 
+- **Exports**: every DSO is relinked to export only what another DSO, the CLI or the app's MSE library
+  imports; the linker then drops the rest of the public API. The MSE library's list is
+  `scripts/android-mse-symbols.txt`: **an app change that calls one more libav function adds it there**,
+  otherwise the app does not link.
 - **No platform libraries** beyond libc, libm and libdl: the scanner starts the CLI once per file, and
   libmediandk alone makes a start ten times slower. The build fails when one comes back.
 
